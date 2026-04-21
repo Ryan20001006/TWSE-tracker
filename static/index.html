@@ -1,0 +1,814 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>台股技術面篩選器</title>
+
+<!-- Tailwind CSS -->
+<script src="https://cdn.tailwindcss.com"></script>
+<!-- Plotly.js for financial charts -->
+<script src="https://cdn.plot.ly/plotly-2.27.0.min.js"></script>
+<!-- Font Awesome -->
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.0/css/all.min.css" />
+
+<script>
+  tailwind.config = {
+    theme: {
+      extend: {
+        colors: {
+          base:   '#0d1117',
+          card:   '#161b22',
+          border: '#30363d',
+          muted:  '#8b949e',
+          accent: '#58a6ff',
+          bull:   '#3fb950',
+          bear:   '#f85149',
+          gold:   '#d29922',
+        }
+      }
+    }
+  }
+</script>
+
+<style>
+  * { box-sizing: border-box; }
+  body { background: #0d1117; color: #e6edf3; font-family: 'Segoe UI', system-ui, sans-serif; height: 100vh; overflow: hidden; }
+  ::-webkit-scrollbar { width: 6px; }
+  ::-webkit-scrollbar-track { background: #161b22; }
+  ::-webkit-scrollbar-thumb { background: #30363d; border-radius: 3px; }
+  ::-webkit-scrollbar-thumb:hover { background: #484f58; }
+
+  /* Signal badges */
+  .badge-strong   { background: rgba(210,153,34,0.18); color: #d29922; border: 1px solid rgba(210,153,34,0.4); }
+  .badge-moderate { background: rgba(88,166,255,0.12); color: #58a6ff; border: 1px solid rgba(88,166,255,0.3); }
+  .badge-watch    { background: rgba(139,148,158,0.15); color: #8b949e; border: 1px solid rgba(139,148,158,0.3); }
+
+  /* Filter toggle buttons */
+  .filter-btn { transition: all 0.15s; border: 1px solid #30363d; color: #8b949e; background: transparent; cursor: pointer; font-size: 11px; padding: 3px 8px; border-radius: 9999px; white-space: nowrap; }
+  .filter-btn:hover { border-color: #58a6ff; color: #58a6ff; }
+  .filter-btn.active-strong   { background: rgba(210,153,34,0.2); border-color: #d29922; color: #d29922; }
+  .filter-btn.active-moderate { background: rgba(88,166,255,0.15); border-color: #58a6ff; color: #58a6ff; }
+
+  /* Stock card hover */
+  .stock-card { transition: background 0.15s, border-color 0.15s; cursor: pointer; }
+  .stock-card:hover  { background: #1c2128 !important; border-color: #58a6ff !important; }
+  .stock-card.active { background: #1c2128 !important; border-color: #58a6ff !important; }
+
+  /* Period button */
+  .period-btn { transition: all 0.15s; }
+  .period-btn.active { background: #58a6ff; color: #0d1117; }
+
+  /* Gauge ring */
+  .gauge-ring { stroke-dasharray: 251; stroke-linecap: round; transition: stroke-dashoffset 0.8s ease; }
+
+  /* Pulse dot */
+  @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:0.4} }
+  .pulse { animation: pulse 1.5s infinite; }
+
+  /* Skeleton shimmer */
+  @keyframes shimmer { 0%{background-position:-400px 0} 100%{background-position:400px 0} }
+  .skeleton { background: linear-gradient(90deg, #161b22 25%, #1c2128 50%, #161b22 75%);
+              background-size: 400px 100%; animation: shimmer 1.4s infinite; border-radius: 4px; }
+</style>
+</head>
+
+<body class="flex flex-col h-screen overflow-hidden">
+
+<!-- ════════════ HEADER ════════════ -->
+<header class="flex items-center justify-between px-5 py-3 border-b border-border bg-card flex-shrink-0 z-10">
+  <div class="flex items-center gap-3">
+    <span class="text-xl font-bold text-accent">🇹🇼</span>
+    <div>
+      <div class="font-bold text-base leading-tight">台股技術面篩選器</div>
+      <div class="text-xs text-muted">TWSE Technical Signal Screener</div>
+    </div>
+  </div>
+
+  <div class="flex items-center gap-4">
+    <div id="last-updated" class="text-xs text-muted hidden">
+      <i class="fa-regular fa-clock mr-1"></i><span id="updated-time">—</span>
+    </div>
+    <div id="screen-status" class="text-xs text-muted flex items-center gap-1 hidden">
+      <span class="pulse inline-block w-2 h-2 rounded-full bg-accent"></span>
+      <span id="status-text">Scanning...</span>
+    </div>
+    <button id="refresh-btn"
+      class="flex items-center gap-2 px-3 py-1.5 rounded-md text-sm font-medium
+             bg-accent/10 border border-accent/30 text-accent hover:bg-accent/20 transition"
+      onclick="loadScreener(true)">
+      <i class="fa-solid fa-rotate-right"></i> Refresh
+    </button>
+  </div>
+</header>
+
+<!-- ════════════ MAIN LAYOUT ════════════ -->
+<div class="flex flex-1 overflow-hidden">
+
+  <!-- ── LEFT SIDEBAR ── -->
+  <aside class="w-80 flex-shrink-0 flex flex-col border-r border-border bg-card overflow-hidden">
+
+    <!-- Screener header -->
+    <div class="px-4 pt-3 pb-2 border-b border-border">
+      <div class="flex items-center justify-between mb-2">
+        <div class="text-sm font-semibold text-accent flex items-center gap-2">
+          <i class="fa-solid fa-chart-line"></i> 技術訊號篩選
+        </div>
+        <span id="count-badge" class="text-xs bg-accent/15 text-accent px-2 py-0.5 rounded-full">—</span>
+      </div>
+      <!-- Filter buttons -->
+      <div class="flex flex-wrap gap-1.5 pb-1">
+        <button class="filter-btn active-strong" data-key="macd_hist_cross"  onclick="toggleFilter(this)">MACD 翻正</button>
+        <button class="filter-btn active-strong" data-key="macd_line_cross"  onclick="toggleFilter(this)">MACD 黃金交叉</button>
+        <button class="filter-btn active-strong" data-key="kd_cross_low"     onclick="toggleFilter(this)">KD 低檔金叉</button>
+        <button class="filter-btn active-moderate" data-key="kd_cross"       onclick="toggleFilter(this)">KD 金叉</button>
+        <button class="filter-btn active-strong" data-key="rsi_cross30"      onclick="toggleFilter(this)">RSI 超賣回升</button>
+        <button class="filter-btn active-moderate" data-key="rsi_cross50"    onclick="toggleFilter(this)">RSI 突破50</button>
+        <button class="filter-btn active-moderate" data-key="price_cross_ma20" onclick="toggleFilter(this)">突破MA20</button>
+        <button class="filter-btn active-strong"   data-key="price_cross_ma60" onclick="toggleFilter(this)">突破MA60</button>
+      </div>
+      <!-- All / AND / OR toggle -->
+      <div class="flex items-center gap-2 mt-1.5 text-xs text-muted">
+        <span>顯示邏輯：</span>
+        <button id="logic-or"  class="px-2 py-0.5 rounded border border-accent text-accent text-xs" onclick="setLogic('or')">任一符合 (OR)</button>
+        <button id="logic-and" class="px-2 py-0.5 rounded border border-border text-muted text-xs"  onclick="setLogic('and')">全部符合 (AND)</button>
+      </div>
+    </div>
+
+    <!-- Screener list -->
+    <div id="screener-list" class="flex-1 overflow-y-auto px-3 py-2 space-y-2">
+      <div id="screener-loading" class="space-y-2">
+        <div class="skeleton h-20 w-full"></div>
+        <div class="skeleton h-20 w-full"></div>
+        <div class="skeleton h-20 w-full"></div>
+        <div class="skeleton h-20 w-full"></div>
+        <div class="text-center text-muted text-xs pt-2">
+          <i class="fa-solid fa-spinner fa-spin mr-1"></i>
+          篩選中... 約需 2–3 分鐘
+        </div>
+      </div>
+    </div>
+
+    <!-- Watchlist section -->
+    <div class="border-t border-border">
+      <div class="px-4 py-2.5 flex items-center justify-between">
+        <div class="text-sm font-semibold text-gold flex items-center gap-2">
+          <i class="fa-solid fa-star"></i> 追蹤清單
+        </div>
+        <span id="wl-count" class="text-xs bg-gold/15 text-gold px-2 py-0.5 rounded-full">0</span>
+      </div>
+      <div id="watchlist-container" class="px-3 pb-3 space-y-1.5 max-h-44 overflow-y-auto">
+        <div id="wl-empty" class="text-xs text-muted italic px-1">尚未追蹤任何個股</div>
+      </div>
+    </div>
+  </aside>
+
+  <!-- ── MAIN CONTENT ── -->
+  <main class="flex-1 overflow-y-auto bg-base">
+
+    <!-- Welcome state -->
+    <div id="welcome-state" class="flex flex-col items-center justify-center h-full text-center gap-4 px-8">
+      <div class="text-6xl opacity-20">📊</div>
+      <div class="text-xl font-semibold text-muted">選擇左側個股查看詳細分析</div>
+      <div class="text-sm text-muted/60">包含 K 線圖、MACD、RSI、KD 及基本面資料</div>
+    </div>
+
+    <!-- Stock detail (hidden until a stock is selected) -->
+    <div id="stock-detail" class="hidden p-5 space-y-5">
+
+      <!-- Company header -->
+      <div class="flex flex-wrap items-start justify-between gap-4">
+        <div>
+          <div class="flex items-center gap-3">
+            <h1 id="det-name" class="text-2xl font-bold"></h1>
+            <span id="det-code" class="text-sm text-muted bg-card border border-border px-2 py-0.5 rounded"></span>
+            <button id="watchlist-btn"
+              class="text-sm px-3 py-1 rounded border transition"
+              onclick="toggleWatchlist()">
+            </button>
+          </div>
+          <div class="flex items-center gap-2 mt-1 text-sm text-muted">
+            <i class="fa-solid fa-building-columns"></i>
+            <span id="det-industry">—</span>
+            <span class="text-border">·</span>
+            <span id="det-sector">—</span>
+          </div>
+        </div>
+        <div class="text-right">
+          <div id="det-price" class="text-3xl font-bold tabular-nums"></div>
+          <div id="det-change" class="text-sm font-medium mt-0.5"></div>
+        </div>
+      </div>
+
+      <!-- Indicator pills row -->
+      <div class="flex flex-wrap gap-2" id="det-signals"></div>
+
+      <!-- Period selector -->
+      <div class="flex items-center gap-1 bg-card border border-border rounded-lg p-1 w-fit">
+        <button class="period-btn active text-xs px-3 py-1 rounded" onclick="setPeriod('3mo', this)">3M</button>
+        <button class="period-btn text-xs px-3 py-1 rounded" onclick="setPeriod('6mo', this)">6M</button>
+        <button class="period-btn text-xs px-3 py-1 rounded" onclick="setPeriod('1y',  this)">1Y</button>
+        <button class="period-btn text-xs px-3 py-1 rounded" onclick="setPeriod('2y',  this)">2Y</button>
+      </div>
+
+      <!-- Chart container -->
+      <div class="bg-card border border-border rounded-xl overflow-hidden">
+        <div id="chart-loading" class="flex items-center justify-center h-48 text-muted text-sm">
+          <i class="fa-solid fa-spinner fa-spin mr-2"></i> Loading chart...
+        </div>
+        <div id="main-chart" style="width:100%; display:none;"></div>
+      </div>
+
+      <!-- KPI + Fundamentals -->
+      <div class="grid grid-cols-1 lg:grid-cols-3 gap-5">
+
+        <!-- Technical indicators card -->
+        <div class="bg-card border border-border rounded-xl p-4 space-y-3">
+          <div class="text-sm font-semibold text-accent">技術指標</div>
+          <div class="space-y-2.5">
+            <div class="flex justify-between items-center text-sm">
+              <span class="text-muted">RSI (14)</span>
+              <span id="kpi-rsi" class="font-mono font-semibold">—</span>
+            </div>
+            <div class="w-full h-1.5 bg-border rounded-full overflow-hidden">
+              <div id="rsi-bar" class="h-full rounded-full transition-all" style="width:50%;background:#58a6ff"></div>
+            </div>
+            <div class="flex justify-between items-center text-sm">
+              <span class="text-muted">MACD</span>
+              <span id="kpi-macd" class="font-mono font-semibold">—</span>
+            </div>
+            <div class="flex justify-between items-center text-sm">
+              <span class="text-muted">Signal</span>
+              <span id="kpi-macd-sig" class="font-mono font-semibold">—</span>
+            </div>
+            <div class="flex justify-between items-center text-sm">
+              <span class="text-muted">K值</span>
+              <span id="kpi-k" class="font-mono font-semibold">—</span>
+            </div>
+            <div class="flex justify-between items-center text-sm">
+              <span class="text-muted">D值</span>
+              <span id="kpi-d" class="font-mono font-semibold">—</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Valuation card -->
+        <div class="bg-card border border-border rounded-xl p-4 space-y-3">
+          <div class="text-sm font-semibold text-accent">估值</div>
+          <div class="space-y-2 text-sm">
+            <div class="flex justify-between"><span class="text-muted">市值</span><span id="fun-mcap" class="font-medium">—</span></div>
+            <div class="flex justify-between"><span class="text-muted">本益比 (P/E)</span><span id="fun-pe" class="font-medium">—</span></div>
+            <div class="flex justify-between"><span class="text-muted">Forward P/E</span><span id="fun-fpe" class="font-medium">—</span></div>
+            <div class="flex justify-between"><span class="text-muted">EPS</span><span id="fun-eps" class="font-medium">—</span></div>
+            <div class="flex justify-between"><span class="text-muted">殖利率</span><span id="fun-div" class="font-medium">—</span></div>
+            <div class="flex justify-between"><span class="text-muted">Beta</span><span id="fun-beta" class="font-medium">—</span></div>
+          </div>
+        </div>
+
+        <!-- Profitability card -->
+        <div class="bg-card border border-border rounded-xl p-4 space-y-3">
+          <div class="text-sm font-semibold text-accent">獲利能力</div>
+          <div class="space-y-2 text-sm">
+            <div class="flex justify-between"><span class="text-muted">毛利率</span><span id="fun-gm" class="font-medium">—</span></div>
+            <div class="flex justify-between"><span class="text-muted">營業利益率</span><span id="fun-om" class="font-medium">—</span></div>
+            <div class="flex justify-between"><span class="text-muted">淨利率</span><span id="fun-nm" class="font-medium">—</span></div>
+            <div class="flex justify-between"><span class="text-muted">ROE</span><span id="fun-roe" class="font-medium">—</span></div>
+            <div class="flex justify-between"><span class="text-muted">ROA</span><span id="fun-roa" class="font-medium">—</span></div>
+            <div class="flex justify-between"><span class="text-muted">負債/股本</span><span id="fun-de" class="font-medium">—</span></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 52W range + volume -->
+      <div class="grid grid-cols-2 gap-5">
+        <div class="bg-card border border-border rounded-xl p-4">
+          <div class="text-sm font-semibold text-accent mb-3">52 週區間</div>
+          <div class="flex justify-between text-xs text-muted mb-1">
+            <span id="w52-lo">—</span>
+            <span id="w52-hi">—</span>
+          </div>
+          <div class="w-full h-2 bg-border rounded-full overflow-hidden">
+            <div id="w52-bar" class="h-full rounded-full bg-accent" style="width:50%"></div>
+          </div>
+          <div class="text-center text-xs text-muted mt-2">現價 <span id="w52-cur" class="text-accent font-mono">—</span></div>
+        </div>
+        <div class="bg-card border border-border rounded-xl p-4">
+          <div class="text-sm font-semibold text-accent mb-3">成交量 / 其他</div>
+          <div class="space-y-2 text-sm">
+            <div class="flex justify-between"><span class="text-muted">平均成交量</span><span id="fun-avol" class="font-medium">—</span></div>
+            <div class="flex justify-between"><span class="text-muted">營收</span><span id="fun-rev" class="font-medium">—</span></div>
+            <div class="flex justify-between"><span class="text-muted">上市日期</span><span id="fun-listed" class="font-medium">—</span></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Description -->
+      <div id="desc-section" class="bg-card border border-border rounded-xl p-4 hidden">
+        <div class="text-sm font-semibold text-accent mb-2">公司簡介</div>
+        <p id="det-desc" class="text-sm text-muted leading-relaxed line-clamp-4"></p>
+        <button class="text-xs text-accent mt-1" onclick="toggleDesc()">顯示全文 ▾</button>
+      </div>
+
+    </div><!-- /stock-detail -->
+  </main>
+</div><!-- /main layout -->
+
+
+<!-- ════════════ JAVASCRIPT ════════════ -->
+<script>
+// ── State ──────────────────────────────────────────────────────────────────
+let currentCode   = null;
+let currentPeriod = '3mo';
+let watchlist     = [];
+let screenerData  = [];
+let chartLoaded   = false;
+
+// Filter state: set of active signal keys; empty set = show ALL
+let activeFilters = new Set();
+let filterLogic   = 'or';   // 'or' | 'and'
+
+// ── Utility ────────────────────────────────────────────────────────────────
+const $ = id => document.getElementById(id);
+const escQ = s => (s || '').replace(/'/g, "\\'");
+const fmt = {
+  pct:   v => v == null ? '—' : (v > 0 ? '+' : '') + v.toFixed(2) + '%',
+  price: v => v == null ? '—' : v.toLocaleString('zh-TW', {minimumFractionDigits: 2, maximumFractionDigits: 2}),
+  large: v => {
+    if (v == null) return '—';
+    if (v >= 1e12) return (v/1e12).toFixed(2) + ' T';
+    if (v >= 1e8)  return (v/1e8).toFixed(2) + ' 億';
+    if (v >= 1e4)  return (v/1e4).toFixed(1) + ' 萬';
+    return v.toLocaleString();
+  },
+  pctFmt: v => v == null ? '—' : (v * 100).toFixed(2) + '%',
+  num:    v => v == null ? '—' : v.toFixed(2),
+};
+
+function signalBadge(sig) {
+  const cls = `badge-${sig.strength}`;
+  const icon = sig.type === 'MACD' ? 'fa-chart-area' : sig.type === 'RSI' ? 'fa-wave-square' : 'fa-chart-bar';
+  return `<span class="inline-flex items-center gap-1.5 text-xs px-2.5 py-1 rounded-full font-medium ${cls}">
+    <i class="fa-solid ${icon} text-[10px]"></i>
+    <b>${sig.type}</b> ${sig.detail}
+  </span>`;
+}
+
+function strengthLabel(strong) {
+  if (strong >= 3) return { cls: 'text-gold', icon: '🔥', label: '強勢' };
+  if (strong >= 2) return { cls: 'text-accent', icon: '⚡', label: '中強' };
+  return { cls: 'text-muted', icon: '〰', label: '觀察' };
+}
+
+// ── Screener ───────────────────────────────────────────────────────────────
+async function loadScreener(force = false) {
+  if (force) {
+    $('screener-list').innerHTML = `
+      <div class="space-y-2" id="screener-loading">
+        <div class="skeleton h-20 w-full"></div>
+        <div class="skeleton h-20 w-full"></div>
+        <div class="skeleton h-20 w-full"></div>
+        <div class="text-center text-muted text-xs pt-2">
+          <i class="fa-solid fa-spinner fa-spin mr-1"></i> 篩選中... 約需 2–3 分鐘
+        </div>
+      </div>`;
+  }
+
+  $('screen-status').classList.remove('hidden');
+  $('status-text').textContent = force ? 'Scanning...' : 'Loading...';
+  $('refresh-btn').disabled = true;
+
+  try {
+    const url = '/api/screen' + (force ? '?force=true' : '');
+    const res = await fetch(url);
+    const data = await res.json();
+    screenerData = data.results || [];
+
+    const t = new Date(data.screened_at);
+    $('updated-time').textContent = t.toLocaleTimeString('zh-TW');
+    $('last-updated').classList.remove('hidden');
+    $('count-badge').textContent = screenerData.length;
+
+    applyFilters();   // respect any active filter buttons
+  } catch (e) {
+    $('screener-list').innerHTML = `<div class="text-bear text-xs px-3 py-2">無法載入資料: ${e.message}</div>`;
+  } finally {
+    $('screen-status').classList.add('hidden');
+    $('refresh-btn').disabled = false;
+  }
+}
+
+// ── Filter helpers ─────────────────────────────────────────────────────────
+function toggleFilter(btn) {
+  const key = btn.dataset.key;
+  if (activeFilters.has(key)) {
+    activeFilters.delete(key);
+    btn.classList.remove('active-strong', 'active-moderate');
+  } else {
+    activeFilters.add(key);
+    // Restore original colour class from data attribute
+    const strength = btn.classList.contains('active-strong') ? 'active-strong' : 'active-moderate';
+    // Re-derive from initial class list stored in data
+    const origClass = btn.getAttribute('data-strength') || 'active-moderate';
+    btn.classList.add(origClass);
+  }
+  applyFilters();
+}
+
+function setLogic(mode) {
+  filterLogic = mode;
+  $('logic-or').className  = mode === 'or'
+    ? 'px-2 py-0.5 rounded border border-accent text-accent text-xs'
+    : 'px-2 py-0.5 rounded border border-border text-muted text-xs';
+  $('logic-and').className = mode === 'and'
+    ? 'px-2 py-0.5 rounded border border-accent text-accent text-xs'
+    : 'px-2 py-0.5 rounded border border-border text-muted text-xs';
+  applyFilters();
+}
+
+function applyFilters() {
+  if (activeFilters.size === 0) {
+    // No filter active → show all screener results
+    renderScreenerList(screenerData);
+    return;
+  }
+  const filtered = screenerData.filter(s => {
+    const keys = new Set(s.signals.map(sig => sig.key));
+    if (filterLogic === 'or') {
+      return [...activeFilters].some(k => keys.has(k));
+    } else {
+      return [...activeFilters].every(k => keys.has(k));
+    }
+  });
+  renderScreenerList(filtered);
+}
+
+// Initialise filter buttons — store their strength class as data attr
+document.addEventListener('DOMContentLoaded', () => {
+  document.querySelectorAll('.filter-btn').forEach(btn => {
+    const strength = btn.classList.contains('active-strong') ? 'active-strong' : 'active-moderate';
+    btn.setAttribute('data-strength', strength);
+    // Start with NO filters active (show all)
+    btn.classList.remove('active-strong', 'active-moderate');
+  });
+});
+
+function renderScreenerList(stocks) {
+  const container = $('screener-list');
+  const total = screenerData.length;
+  const showing = stocks.length;
+
+  if (!stocks.length) {
+    const msg = activeFilters.size > 0
+      ? `目前無符合條件的個股（共掃描 ${total} 檔有訊號）`
+      : '目前無訊號個股';
+    container.innerHTML = `<div class="text-muted text-xs px-3 py-4 text-center">${msg}</div>`;
+    return;
+  }
+
+  // Update count badge to show filtered / total
+  $('count-badge').textContent = activeFilters.size > 0 ? `${showing} / ${total}` : `${total}`;
+
+  container.innerHTML = stocks.map(s => {
+    const isActive = s.code === currentCode ? 'active' : '';
+    const chg = s.change_pct;
+    const chgCls = chg >= 0 ? 'text-bull' : 'text-bear';
+
+    // Signal pills — highlight ones matching active filters
+    const sigHtml = s.signals.map(sig => {
+      const isMatch = activeFilters.size === 0 || activeFilters.has(sig.key);
+      const dimmed = !isMatch ? 'opacity-40' : '';
+      return `<span class="inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded badge-${sig.strength} ${dimmed}">
+        <b>${sig.type}</b> ${sig.detail}
+      </span>`;
+    }).join('');
+
+    // Indicator summary
+    const ind = s.indicators;
+    const rsiColor = ind.rsi > 70 ? 'text-bear' : ind.rsi < 30 ? 'text-bull' : 'text-muted';
+
+    return `
+    <div class="stock-card ${isActive} border border-border rounded-lg p-3 bg-card"
+         onclick="selectStock('${s.code}', '${escQ(s.name)}')">
+      <div class="flex items-start justify-between">
+        <div>
+          <div class="font-semibold text-sm leading-tight">${s.name}</div>
+          <div class="text-xs text-muted">${s.code} · ${s.industry || '—'}</div>
+        </div>
+        <div class="text-right flex-shrink-0 ml-2">
+          <div class="font-mono font-bold text-sm">${fmt.price(s.price)}</div>
+          <div class="text-xs font-medium ${chgCls}">${fmt.pct(s.change_pct)}</div>
+        </div>
+      </div>
+      <div class="mt-2 flex flex-wrap gap-1">${sigHtml}</div>
+      <div class="mt-1.5 flex gap-3 text-[10px] text-muted">
+        <span>RSI <span class="${rsiColor} font-mono">${ind.rsi ?? '—'}</span></span>
+        <span>K <span class="font-mono">${ind.k ?? '—'}</span></span>
+        <span>D <span class="font-mono">${ind.d ?? '—'}</span></span>
+        <span>MACD <span class="font-mono">${ind.macd != null ? (ind.macd > 0 ? '+' : '') + ind.macd.toFixed(2) : '—'}</span></span>
+      </div>
+    </div>`;
+  }).join('');
+}
+
+// ── Watchlist ──────────────────────────────────────────────────────────────
+async function loadWatchlist() {
+  const res = await fetch('/api/watchlist');
+  watchlist = await res.json();
+  renderWatchlist();
+}
+
+function renderWatchlist() {
+  $('wl-count').textContent = watchlist.length;
+  const c = $('watchlist-container');
+  if (!watchlist.length) {
+    c.innerHTML = '<div id="wl-empty" class="text-xs text-muted italic px-1">尚未追蹤任何個股</div>';
+    return;
+  }
+  c.innerHTML = watchlist.map(w => `
+    <div class="flex items-center justify-between px-2 py-1 rounded hover:bg-border/30 cursor-pointer group"
+         onclick="selectStock('${w.code}', '${w.name}')">
+      <div class="text-sm font-medium">${w.name} <span class="text-xs text-muted">${w.code}</span></div>
+      <button class="text-xs text-bear opacity-0 group-hover:opacity-100 transition px-1"
+              onclick="event.stopPropagation(); removeWatchlist('${w.code}')">✕</button>
+    </div>`).join('');
+
+  updateWatchlistBtn();
+}
+
+async function toggleWatchlist() {
+  if (!currentCode) return;
+  const inWl = watchlist.some(w => w.code === currentCode);
+  const method = inWl ? 'DELETE' : 'POST';
+  const body = inWl ? undefined : JSON.stringify({ name: $('det-name').textContent });
+  await fetch(`/api/watchlist/${currentCode}`, {
+    method,
+    headers: { 'Content-Type': 'application/json' },
+    body,
+  });
+  await loadWatchlist();
+}
+
+async function removeWatchlist(code) {
+  await fetch(`/api/watchlist/${code}`, { method: 'DELETE' });
+  await loadWatchlist();
+}
+
+function updateWatchlistBtn() {
+  const btn = $('watchlist-btn');
+  if (!btn) return;
+  const inWl = watchlist.some(w => w.code === currentCode);
+  if (inWl) {
+    btn.textContent = '⭐ 已追蹤';
+    btn.className = 'text-xs px-3 py-1 rounded border transition text-gold border-gold/40 bg-gold/10 hover:bg-gold/20';
+  } else {
+    btn.textContent = '☆ 追蹤';
+    btn.className = 'text-xs px-3 py-1 rounded border transition text-muted border-border hover:border-gold hover:text-gold';
+  }
+}
+
+// ── Stock Detail ───────────────────────────────────────────────────────────
+async function selectStock(code, name) {
+  currentCode = code;
+
+  // Update sidebar active state
+  document.querySelectorAll('.stock-card').forEach(el => el.classList.remove('active'));
+  const clicked = [...document.querySelectorAll('.stock-card')].find(el => el.onclick?.toString().includes(`'${code}'`));
+  if (clicked) clicked.classList.add('active');
+
+  // Show detail panel
+  $('welcome-state').classList.add('hidden');
+  $('stock-detail').classList.remove('hidden');
+
+  // Reset to loading state
+  $('det-name').textContent = name;
+  $('det-code').textContent = code;
+  $('det-price').textContent = '—';
+  $('det-change').textContent = '';
+  $('det-industry').textContent = '—';
+  $('det-sector').textContent = '—';
+  $('det-signals').innerHTML = '';
+  $('chart-loading').classList.remove('hidden');
+  $('main-chart').style.display = 'none';
+  updateWatchlistBtn();
+
+  // Load in parallel
+  const [detail, chart] = await Promise.allSettled([
+    fetch(`/api/stock/${code}`).then(r => r.json()),
+    fetch(`/api/stock/${code}/chart?period=${currentPeriod}`).then(r => r.json()),
+  ]);
+
+  if (detail.status === 'fulfilled' && !detail.value.error) {
+    renderDetail(detail.value);
+  }
+  if (chart.status === 'fulfilled' && !chart.value.error) {
+    renderChart(chart.value);
+  } else {
+    $('chart-loading').textContent = '圖表載入失敗';
+  }
+}
+
+function renderDetail(d) {
+  $('det-name').textContent = d.name_tw || d.name;
+  $('det-industry').textContent = d.industry || '—';
+  $('det-sector').textContent = d.sector || '—';
+  $('det-price').textContent = fmt.price(d.price);
+
+  const chg = d.change_pct;
+  const chgEl = $('det-change');
+  chgEl.textContent = fmt.pct(chg) + (chg >= 0 ? ' ▲' : ' ▼');
+  chgEl.className = 'text-sm font-medium mt-0.5 ' + (chg >= 0 ? 'text-bull' : 'text-bear');
+
+  // Signals
+  const sigsFromScreener = (screenerData.find(s => s.code === d.code) || {}).signals || [];
+  $('det-signals').innerHTML = sigsFromScreener.map(signalBadge).join('');
+
+  // Technical KPIs
+  const ind = d.indicators || {};
+  const rsi = ind.rsi;
+  $('kpi-rsi').textContent = rsi != null ? rsi.toFixed(1) : '—';
+  $('kpi-rsi').className = 'font-mono font-semibold ' + (rsi > 70 ? 'text-bear' : rsi < 30 ? 'text-bull' : 'text-accent');
+  $('rsi-bar').style.width = (rsi ?? 50) + '%';
+  $('rsi-bar').style.background = rsi > 70 ? '#f85149' : rsi < 30 ? '#3fb950' : '#58a6ff';
+
+  $('kpi-macd').textContent = fmt.num(ind.macd);
+  $('kpi-macd').className = 'font-mono font-semibold ' + ((ind.macd > ind.macd_signal) ? 'text-bull' : 'text-bear');
+  $('kpi-macd-sig').textContent = fmt.num(ind.macd_signal);
+  $('kpi-k').textContent = fmt.num(ind.k);
+  $('kpi-d').textContent = fmt.num(ind.d);
+
+  // Fundamentals
+  $('fun-mcap').textContent = fmt.large(d.market_cap);
+  $('fun-pe').textContent   = fmt.num(d.pe_ratio);
+  $('fun-fpe').textContent  = fmt.num(d.forward_pe);
+  $('fun-eps').textContent  = d.eps != null ? d.eps.toFixed(2) : '—';
+  $('fun-div').textContent  = d.dividend_yield != null ? (d.dividend_yield * 100).toFixed(2) + '%' : '—';
+  $('fun-beta').textContent = fmt.num(d.beta);
+  $('fun-gm').textContent   = fmt.pctFmt(d.gross_margin);
+  $('fun-om').textContent   = fmt.pctFmt(d.operating_margin);
+  $('fun-nm').textContent   = fmt.pctFmt(d.net_margin);
+  $('fun-roe').textContent  = fmt.pctFmt(d.roe);
+  $('fun-roa').textContent  = fmt.pctFmt(d.roa);
+  $('fun-de').textContent   = fmt.num(d.debt_to_equity);
+  $('fun-avol').textContent = fmt.large(d.avg_volume);
+  $('fun-rev').textContent  = fmt.large(d.revenue);
+  $('fun-listed').textContent = d.listed_date || '—';
+
+  // 52W range
+  const lo = d.week_52_low, hi = d.week_52_high, cur = d.price;
+  $('w52-lo').textContent = fmt.price(lo);
+  $('w52-hi').textContent = fmt.price(hi);
+  $('w52-cur').textContent = fmt.price(cur);
+  if (lo != null && hi != null && hi > lo) {
+    $('w52-bar').style.width = ((cur - lo) / (hi - lo) * 100).toFixed(1) + '%';
+  }
+
+  // Description
+  if (d.description) {
+    $('det-desc').textContent = d.description;
+    $('desc-section').classList.remove('hidden');
+  } else {
+    $('desc-section').classList.add('hidden');
+  }
+
+  updateWatchlistBtn();
+}
+
+// ── Chart (Plotly) ─────────────────────────────────────────────────────────
+function renderChart(data) {
+  $('chart-loading').classList.add('hidden');
+  $('main-chart').style.display = 'block';
+
+  const dates = data.dates;
+  const ind = data.indicators;
+  const ohlc = data.ohlc;
+
+  const isDark = true;
+  const bg = '#161b22';
+  const gridClr = '#21262d';
+  const textClr = '#8b949e';
+  const lineClr = '#30363d';
+
+  const candlestick = {
+    type: 'candlestick',
+    x: dates,
+    open: ohlc.open, high: ohlc.high, low: ohlc.low, close: ohlc.close,
+    name: 'OHLC',
+    increasing: { line: { color: '#3fb950' }, fillcolor: '#3fb950' },
+    decreasing: { line: { color: '#f85149' }, fillcolor: '#f85149' },
+    xaxis: 'x', yaxis: 'y',
+  };
+
+  const ma5  = { type:'scatter', x:dates, y:ind.ma5,  name:'MA5',  line:{color:'#f0883e',width:1}, xaxis:'x', yaxis:'y' };
+  const ma20 = { type:'scatter', x:dates, y:ind.ma20, name:'MA20', line:{color:'#58a6ff',width:1.5}, xaxis:'x', yaxis:'y' };
+  const ma60 = { type:'scatter', x:dates, y:ind.ma60, name:'MA60', line:{color:'#bc8cff',width:1.5}, xaxis:'x', yaxis:'y' };
+
+  const volColors = dates.map((_, i) => {
+    if (i === 0) return '#484f58';
+    return ohlc.close[i] >= ohlc.close[i-1] ? 'rgba(63,185,80,0.6)' : 'rgba(248,81,73,0.6)';
+  });
+  const volume = {
+    type: 'bar', x: dates, y: data.volume, name: 'Volume',
+    marker: { color: volColors },
+    xaxis: 'x', yaxis: 'y2',
+  };
+
+  const macdLine   = { type:'scatter', x:dates, y:ind.macd,        name:'MACD',   line:{color:'#58a6ff',width:1.5}, xaxis:'x', yaxis:'y3' };
+  const macdSig    = { type:'scatter', x:dates, y:ind.macd_signal,  name:'Signal', line:{color:'#f0883e',width:1.5}, xaxis:'x', yaxis:'y3' };
+  const macdHistColors = ind.macd_hist.map(v => v == null ? '#484f58' : v >= 0 ? 'rgba(63,185,80,0.7)' : 'rgba(248,81,73,0.7)');
+  const macdHist   = { type:'bar', x:dates, y:ind.macd_hist, name:'Histogram', marker:{color:macdHistColors}, xaxis:'x', yaxis:'y3' };
+
+  const rsiLine = { type:'scatter', x:dates, y:ind.rsi, name:'RSI', line:{color:'#d29922',width:1.5}, xaxis:'x', yaxis:'y4' };
+
+  const kLine = { type:'scatter', x:dates, y:ind.k, name:'%K', line:{color:'#58a6ff',width:1.5}, xaxis:'x', yaxis:'y5' };
+  const dLine = { type:'scatter', x:dates, y:ind.d, name:'%D', line:{color:'#f0883e',width:1.5}, xaxis:'x', yaxis:'y5' };
+
+  const traces = [candlestick, ma5, ma20, ma60, volume, macdLine, macdSig, macdHist, rsiLine, kLine, dLine];
+
+  const layout = {
+    paper_bgcolor: bg,
+    plot_bgcolor:  bg,
+    font: { color: textClr, size: 11 },
+    margin: { l:55, r:10, t:10, b:30 },
+    showlegend: true,
+    legend: { x:0, y:1, orientation:'h', bgcolor:'transparent', font:{size:10} },
+    hovermode: 'x unified',
+    xaxis: {
+      type: 'category',
+      rangeslider: { visible: false },
+      showgrid: false,
+      zeroline: false,
+      color: textClr,
+      linecolor: lineClr,
+      domain: [0, 1],
+      anchor: 'y',
+      tickangle: -30,
+      nticks: 8,
+    },
+    yaxis:  { domain:[0.55,1],   title:'Price (TWD)', gridcolor:gridClr, zeroline:false, color:textClr, linecolor:lineClr },
+    yaxis2: { domain:[0.40,0.54], title:'Vol',         gridcolor:gridClr, zeroline:false, color:textClr, linecolor:lineClr, showticklabels:true },
+    yaxis3: { domain:[0.27,0.39], title:'MACD',        gridcolor:gridClr, zeroline:true,  zerolinecolor:lineClr, color:textClr, linecolor:lineClr },
+    yaxis4: {
+      domain:[0.14,0.26], title:'RSI', gridcolor:gridClr, zeroline:false, color:textClr, linecolor:lineClr,
+      range:[0,100],
+    },
+    yaxis5: {
+      domain:[0,0.13], title:'KD', gridcolor:gridClr, zeroline:false, color:textClr, linecolor:lineClr,
+      range:[0,100],
+    },
+    shapes: [
+      // RSI reference lines
+      { type:'line', x0:0, x1:1, xref:'paper', y0:70, y1:70, yref:'y4', line:{color:'#f85149',width:0.8,dash:'dot'} },
+      { type:'line', x0:0, x1:1, xref:'paper', y0:30, y1:30, yref:'y4', line:{color:'#3fb950',width:0.8,dash:'dot'} },
+      // KD reference lines
+      { type:'line', x0:0, x1:1, xref:'paper', y0:80, y1:80, yref:'y5', line:{color:'#f85149',width:0.8,dash:'dot'} },
+      { type:'line', x0:0, x1:1, xref:'paper', y0:20, y1:20, yref:'y5', line:{color:'#3fb950',width:0.8,dash:'dot'} },
+    ],
+    annotations: [
+      { x:0.5, y:0.22, xref:'paper', yref:'paper', text:'RSI', showarrow:false, font:{size:9,color:'#d29922'} },
+      { x:0.5, y:0.09, xref:'paper', yref:'paper', text:'KD',  showarrow:false, font:{size:9,color:'#8b949e'} },
+    ],
+  };
+
+  const config = {
+    responsive: true,
+    displayModeBar: true,
+    modeBarButtonsToRemove: ['lasso2d','select2d','autoScale2d'],
+    displaylogo: false,
+  };
+
+  Plotly.newPlot('main-chart', traces, layout, config);
+  $('main-chart').style.height = '760px';
+  Plotly.relayout('main-chart', { height: 760 });
+}
+
+// ── Period selector ────────────────────────────────────────────────────────
+function setPeriod(period, btn) {
+  currentPeriod = period;
+  document.querySelectorAll('.period-btn').forEach(b => b.classList.remove('active'));
+  btn.classList.add('active');
+
+  if (currentCode) {
+    $('chart-loading').classList.remove('hidden');
+    $('main-chart').style.display = 'none';
+    fetch(`/api/stock/${currentCode}/chart?period=${period}`)
+      .then(r => r.json())
+      .then(renderChart)
+      .catch(() => { $('chart-loading').textContent = '圖表載入失敗'; });
+  }
+}
+
+// ── Description toggle ─────────────────────────────────────────────────────
+function toggleDesc() {
+  const el = $('det-desc');
+  const expanded = el.classList.toggle('line-clamp-4');
+  el.nextElementSibling.textContent = expanded ? '顯示全文 ▾' : '收起 ▴';
+}
+
+// ── Init ───────────────────────────────────────────────────────────────────
+(async () => {
+  await loadWatchlist();
+  await loadScreener(false);
+})();
+</script>
+</body>
+</html>
